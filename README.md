@@ -50,6 +50,8 @@ Stopping preserves volumes. Do not use `down -v` on data you want to retain.
 
 ## Development checks
 
+For HTTPS demos, the GitHub contract check and release evidence, see [Demo and release verification](docs/development/release-hardening.md).
+
 ```powershell
 cd backend
 uv sync --frozen

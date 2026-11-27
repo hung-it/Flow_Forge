@@ -1,0 +1,43 @@
+name: Guardian trusted gate
+
+on:
+  workflow_run:
+    workflows: [Guardian PR signal]
+    types: [completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  list:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      prs: ${{ steps.prs.outputs.prs }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: prs
+        run: python scripts/guardian-github.py list
+        env:
+          GH_TOKEN: ${{ github.token }}
+  gate:
+    needs: list
+    if: needs.list.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.list.outputs.prs) }}
+    uses: ./.github/workflows/guardian-pr.yml
+    with:
+      pr: ${{ matrix.pr }}

@@ -1,0 +1,144 @@
+name: Guardian contract for one PR
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.commit.outputs.base }}
+      candidate: ${{ steps.commit.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: commit
+        run: python scripts/guardian-github.py resolve "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+  export:
+    needs: resolve
+    if: needs.resolve.outputs.candidate != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/${{ inputs.pr }}/merge
+          path: candidate
+          persist-credentials: false
+      - env:
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+        run: |
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          rm -rf candidate/.git
+          mkdir -p "$RUNNER_TEMP/openapi"
+          if ! docker build -f trusted/backend/Dockerfile -t guardian-contract-export candidate > "$RUNNER_TEMP/build.log" 2>&1; then
+            echo 'Could not build the test merge.'
+            exit 1
+          fi
+          ulimit -f 5120
+          if ! timeout 90s docker run --rm --network none --cap-drop ALL --read-only --pids-limit 128 --memory 768m \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=64m -i guardian-contract-export \
+            python - - < trusted/scripts/export_openapi.py > "$RUNNER_TEMP/openapi/flowforge.json" \
+            2> "$RUNNER_TEMP/export.log"; then
+            echo 'Could not export OpenAPI from the test merge.'
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/openapi/flowforge.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guardian-export-${{ inputs.pr }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/openapi/flowforge.json
+          if-no-files-found: error
+  compare:
+    needs: [resolve, export]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.report.outputs.artifact-id }}
+    env:
+      GUARDIAN_BASELINE_SHA: ${{ needs.resolve.outputs.base }}
+      GUARDIAN_CANDIDATE_SHA: ${{ needs.resolve.outputs.candidate }}
+      GUARDIAN_CI_PROVIDER: github
+      GUARDIAN_CI_RUN_ID: ${{ github.run_id }}
+      GUARDIAN_IMAGE: ${{ vars.GUARDIAN_IMAGE }}
+      GUARDIAN_SOURCE_SHA: ${{ vars.GUARDIAN_SOURCE_SHA }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: guardian-export-${{ inputs.pr }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guardian-export
+      - name: Compare exact merge with policy from its base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          objects="$RUNNER_TEMP/contract-objects.git"
+          git init --bare "$objects"
+          git -C "$objects" -c "http.extraheader=Authorization: Basic $auth" fetch --no-tags --depth=2 \
+            "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$PR/merge"
+          unset GH_TOKEN auth
+          test "$(git -C "$objects" rev-parse FETCH_HEAD)" = "$GUARDIAN_CANDIDATE_SHA"
+          test "$(git -C "$objects" rev-parse FETCH_HEAD^1)" = "$GUARDIAN_BASELINE_SHA"
+          sh scripts/guardian-inputs.sh "$objects" "$RUNNER_TEMP/guardian-input"
+          cmp "$RUNNER_TEMP/guardian-input/candidate.json" "$RUNNER_TEMP/guardian-export/flowforge.json"
+          sh scripts/guardian-evidence.sh "$RUNNER_TEMP/guardian-input" "$RUNNER_TEMP/guardian-evidence"
+      - id: report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: guardian-evidence-${{ inputs.pr }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/guardian-evidence/report.json
+            ${{ runner.temp }}/guardian-evidence/evidence.json
+          if-no-files-found: warn
+          retention-days: 14
+  publish:
+    needs: [resolve, compare]
+    if: always() && needs.resolve.outputs.candidate != ''
+    runs-on: ubuntu-24.04
+    environment: guardian-gate
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.GUARDIAN_APP_ID }}
+          private-key: ${{ secrets.GUARDIAN_APP_PRIVATE_KEY }}
+          permission-checks: write
+      - run: python scripts/guardian-github.py publish "$PR"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUARDIAN_APP_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ inputs.pr }}
+          CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+          COMPARE_RESULT: ${{ needs.compare.result }}
+          ARTIFACT_ID: ${{ needs.compare.outputs.artifact }}
