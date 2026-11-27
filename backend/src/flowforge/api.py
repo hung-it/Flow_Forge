@@ -22,7 +22,7 @@ from flowforge import observability as obs
 from flowforge.auth.routes import router as auth_router
 from flowforge.auth.security import COOKIE_NAME, COOKIE_PATH, AuthSettings
 from flowforge.config import Settings
-from flowforge.errors import ApiError
+from flowforge.errors import ApiError, ValidationResponse
 from flowforge.persistence import check_database
 from flowforge.projects.routes import router as projects_router
 from flowforge.runs.routes import router as runs_router
@@ -153,10 +153,13 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="FlowForge", version="0.1.0", lifespan=lifespan)
     app.add_middleware(AuthBodyLimit)
-    app.include_router(auth_router)
-    app.include_router(projects_router)
-    app.include_router(workflows_router)
-    app.include_router(runs_router)
+    validation: dict[int | str, dict[str, object]] = {
+        422: {"model": ValidationResponse, "description": "Invalid request"},
+    }
+    app.include_router(auth_router, responses=validation)
+    app.include_router(projects_router, responses=validation)
+    app.include_router(workflows_router, responses=validation)
+    app.include_router(runs_router, responses=validation)
 
     @app.exception_handler(ApiError)
     async def business_error(request: Request, error: ApiError) -> JSONResponse:

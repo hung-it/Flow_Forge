@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from flowforge.workflows.publication import CATALOG, Document, snapshot
+from flowforge.worker.handlers import HANDLERS, Document
+from flowforge.workflows.publication import snapshot
 
 
 def example():
@@ -16,7 +17,7 @@ def test_snapshot_defaults_and_checksum():
     dag, contracts, checksum = snapshot(example())
     assert dag["nodes"][0]["retry"]["max_attempts"] == 3
     assert len(checksum) == 64
-    assert set(contracts) == set(CATALOG)
+    assert set(contracts) == {name for name, version in HANDLERS if version == 1}
     reordered = example()
     reordered["nodes"].reverse()
     reordered["edges"].reverse()
@@ -57,6 +58,6 @@ def test_document_rejects_invalid_payload(body):
 
 
 def test_catalog_schemas():
-    for spec in CATALOG.values():
-        assert spec[0].model_json_schema()["additionalProperties"] is False
-        assert spec[1].model_json_schema()["additionalProperties"] is False
+    for spec in HANDLERS.values():
+        assert spec.input_type.model_json_schema()["additionalProperties"] is False
+        assert spec.output_type.model_json_schema()["additionalProperties"] is False

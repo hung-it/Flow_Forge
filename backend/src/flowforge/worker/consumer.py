@@ -15,9 +15,8 @@ from flowforge import observability as obs
 from flowforge.contracts import DispatchMessage
 from flowforge.outbox.broker import TASKS, declare_topology
 from flowforge.persistence import check_database
-from flowforge.workflows.publication import CATALOG
 
-from .handlers import TaskContext, execute
+from .handlers import HANDLERS, TaskContext
 from .service import Claim, Disposition, InvalidBinding, claim_task, finish, load_inputs, renew
 
 logger = logging.getLogger(__name__)
@@ -42,20 +41,27 @@ class HandlerTimeout(ValueError):
     pass
 
 
+class HandlerVersionUnavailable(ValueError):
+    pass
+
+
 async def run_handler(engine: AsyncEngine, claim: Claim, cancel: asyncio.Event) -> str:
+    version = claim.handler_version
+    handler = HANDLERS.get((claim.spec.handler, version)) if version is not None else None
+    if handler is None:
+        raise HandlerVersionUnavailable("Published handler version is unavailable")
     raw = await load_inputs(engine, claim)
-    input_type, output_type = CATALOG[claim.spec.handler]
     try:
-        inputs = input_type.model_validate(raw)
+        inputs = handler.input_type.model_validate(raw)
     except ValidationError as error:
         raise InvalidBinding("Task inputs do not match the published contract") from error
     context = TaskContext(claim.run_id, claim.task_id, claim.attempt, cancel)
     try:
-        output = execute(claim.spec.handler, inputs, context)
+        output = handler.execute(inputs, context)
     except Exception as error:
         raise HandlerFailure("Task handler failed") from error
     try:
-        encoded = output_type.model_validate(output).model_dump_json()
+        encoded = handler.output_type.model_validate(output).model_dump_json()
     except ValidationError as error:
         raise InvalidOutput("Task output does not match the published contract") from error
     if len(encoded.encode("utf-8")) > MAX_OUTPUT:
@@ -151,6 +157,8 @@ async def handle(
             code = "INPUT_BINDING_INVALID"
         except InvalidOutput:
             code = "OUTPUT_INVALID"
+        except HandlerVersionUnavailable:
+            code = "HANDLER_VERSION_UNAVAILABLE"
         except HandlerTimeout:
             code, retryable = "TASK_TIMEOUT", True
         except HandlerFailure:

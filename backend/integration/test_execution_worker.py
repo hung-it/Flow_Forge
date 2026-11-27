@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from flowforge.outbox.broker import DEAD, TASK_KEY, Broker
 from flowforge.outbox.service import publish_next
 from flowforge.scheduler.service import reconcile
 from flowforge.worker import consumer
+from flowforge.worker.handlers import HANDLERS
 from flowforge.worker.service import Claim, Disposition, claim_task, finish, recover, renew
 
 
@@ -54,6 +56,51 @@ async def event_for(engine, run):
         task_run_id=e.task_run_id,
         dispatch_generation=e.dispatch_generation,
     )
+
+
+async def test_worker_uses_published_handler_version_after_catalog_upgrade(dispatch, monkeypatch):
+    client, engine, auth, workflow = dispatch
+    old_run = await make_run(dispatch)
+    original = HANDLERS[("validate_document", 1)]
+    monkeypatch.setitem(HANDLERS, ("validate_document", 2), replace(
+        original,
+        execute=lambda model, context: {**original.execute(model, context), "title": "v2"},
+    ))
+    await publish(client, auth, workflow, example(), revision=2)
+    response = await post(client, auth, workflow, {
+        "version": 2, "input": {"document": {"title": "Before", "content": "After"}},
+    }, key="handler-v2")
+    assert response.status_code == 202, response.text
+    new_run = UUID(response.json()["run_id"])
+
+    async def ack():
+        return None
+
+    assert await reconcile(engine) == 1
+    assert await reconcile(engine) == 1
+    for run in (old_run, new_run):
+        event = await event_for(engine, run)
+        delivery = SimpleNamespace(body=event.model_dump_json().encode(), ack=ack)
+        await consumer.handle(engine, "upgraded", delivery, asyncio.Event(), lambda: None)
+        result = (await row(engine, event.task_run_id)).result_json
+        assert (result["title"] == "v2") is (run == new_run)
+
+
+async def test_missing_published_handler_version_is_terminal(dispatch, monkeypatch):
+    _, engine, _, _ = dispatch
+    run = await make_run(dispatch)
+    monkeypatch.delitem(HANDLERS, ("validate_document", 1))
+    assert await reconcile(engine) == 1
+    event = await event_for(engine, run)
+
+    async def ack():
+        assert (await row(engine, event.task_run_id)).status == "FAILED"
+
+    delivery = SimpleNamespace(body=event.model_dump_json().encode(), ack=ack)
+    await consumer.handle(engine, "upgraded", delivery, asyncio.Event(), lambda: None)
+    assert await attempts(engine, event.task_run_id) == [
+        ("FAILED", "HANDLER_VERSION_UNAVAILABLE", 1),
+    ]
 
 
 @pytest.mark.parametrize("deadline_expired", [False, True])

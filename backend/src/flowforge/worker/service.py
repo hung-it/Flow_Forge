@@ -44,6 +44,7 @@ class Claim:
     token: UUID
     attempt: int
     spec: TaskSpec
+    handler_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,8 @@ async def claim_task(
     async with engine.begin() as conn:
         run = (
             await conn.execute(
-                text("""SELECT r.status,CAST(v.dag AS text) AS dag
+                text("""SELECT r.status,CAST(v.dag AS text) AS dag,
+                CAST(v.handler_contracts AS text) AS handler_contracts
             FROM workflow_runs r JOIN workflow_versions v ON v.id=r.workflow_version_id
             WHERE r.id=:run FOR UPDATE OF r"""),
                 params,
@@ -109,6 +111,8 @@ async def claim_task(
         if task.status != "QUEUED":
             return Disposition.ACK
         spec = node_spec(run.dag, task.node_key)
+        contract = json.loads(run.handler_contracts).get(spec.handler)
+        version = contract.get("version") if isinstance(contract, dict) else None
         if task.attempt_count >= spec.retry.max_attempts:
             # A queued task without a remaining attempt violates the scheduler invariant.
             raise RuntimeError("Queued task has exhausted its attempt budget")
@@ -120,6 +124,7 @@ async def claim_task(
             token,
             task.attempt_count + 1,
             spec,
+            version if type(version) is int else None,
         )
         started = (
             await conn.execute(
