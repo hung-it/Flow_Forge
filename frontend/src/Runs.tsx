@@ -5,6 +5,36 @@ import { active } from "./types";
 import type { Attempt, Project, Published, Run, Task, Workflow } from "./types";
 import { Badge, Confirm, date, listPath, Notice, Pager, pageSize, PageTitle, projectPath, useLoad } from "./ui";
 
+const workflowPageSize = 100;
+
+function useWorkflowNames(projectId: string, revision: number) {
+  const [state, setState] = useState<{
+    projectId: string; items: Map<string, string>; error?: string;
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const items = new Map<string, string>();
+    async function load() {
+      try {
+        for (let offset = 0; ; offset += workflowPageSize) {
+          const page = await api<Workflow[]>(
+            `/projects/${projectId}/workflows?limit=${workflowPageSize}&offset=${offset}`, { signal },
+          );
+          for (const item of page) items.set(item.id, item.name);
+          if (page.length < workflowPageSize) break;
+        }
+        if (!signal.aborted) setState({ projectId, items });
+      } catch (error) {
+        if (!isAbort(error) && !signal.aborted) setState({ projectId, items, error: errorText(error) });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [projectId, revision]);
+  return state?.projectId === projectId ? state : undefined;
+}
+
 export function Runs({ project, initialWorkflow }: { project: Project; initialWorkflow: string }) {
   const [workflow, setWorkflow] = useState(initialWorkflow);
   const [status, setStatus] = useState("");
@@ -15,8 +45,7 @@ export function Runs({ project, initialWorkflow }: { project: Project; initialWo
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const result = useLoad<Run[]>(listPath("/runs", offset, { project_id: project.id, ...filters }), refresh);
-  const workflows = useLoad<Workflow[]>("/projects/" + project.id + "/workflows?limit=100");
-  const names = new Map(workflows?.data?.map(item => [item.id, item.name]));
+  const workflows = useWorkflowNames(project.id, refresh);
 
   return <>
     <PageTitle title="Runs" description="Browse the execution history for this project."
@@ -36,8 +65,8 @@ export function Runs({ project, initialWorkflow }: { project: Project; initialWo
       }}>
         <label>Workflow<input value={workflow} list="run-workflows" placeholder="All workflows"
           onChange={event => setWorkflow(event.target.value)} /></label>
-        <datalist id="run-workflows">{workflows?.data?.map(item =>
-          <option key={item.id} value={item.id}>{item.name}</option>)}</datalist>
+        <datalist id="run-workflows">{Array.from(workflows?.items ?? [], ([id, name]) =>
+          <option key={id} value={id}>{name}</option>)}</datalist>
         <label>Status<select value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">All statuses</option>
           {["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELED"].map(value =>
@@ -50,6 +79,7 @@ export function Runs({ project, initialWorkflow }: { project: Project; initialWo
         <button>Apply filters</button>
       </form>
       <Notice error>{error || result?.error}</Notice>
+      {workflows?.error && <Notice error>Could not load all workflows. {workflows.error} Use Refresh runs to retry.</Notice>}
       {!result && <Notice>Loading runs…</Notice>}
       {result?.data && <>
         {result.data.length ? <div className="table-scroll"><table>
@@ -59,7 +89,7 @@ export function Runs({ project, initialWorkflow }: { project: Project; initialWo
             <td><a className="mono" href={projectPath(project.id) + "/runs/" + run.run_id}>
               {run.run_id.slice(0, 8)}
             </a></td>
-            <td>{names.get(run.workflow_id) ?? run.workflow_id.slice(0, 8)}</td>
+            <td>{workflows?.items.get(run.workflow_id) ?? run.workflow_id.slice(0, 8)}</td>
             <td>v{run.version}</td><td><Badge value={run.status} /></td><td>{date(run.created_at)}</td>
           </tr>)}</tbody>
         </table></div> : <p className="empty">No runs match this page.</p>}

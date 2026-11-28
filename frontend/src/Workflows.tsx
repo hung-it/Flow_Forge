@@ -229,9 +229,10 @@ function RunForm({ path, version, projectHref, storageKey }: {
     const retry = Boolean(intent);
     try {
       if (!intent) {
+        jsonObject(input);
         const next = {
           key: crypto.randomUUID(), version, input,
-          body: JSON.stringify({ version, input: jsonObject(input) }),
+          body: `{"version":${version},"input":${input}}`,
         };
         if (!saveRunIntent(storageKey, next)) {
           setError("This tab could not save the run request for retry. Check browser storage and try again.");

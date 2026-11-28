@@ -54,6 +54,26 @@ async def post(client, auth, workflow, body=BODY, key=KEY):
     return await client.post(workflow + "/runs", headers=headers, json=body)
 
 
+async def test_run_input_persists_exact_large_integers(setup):
+    client, engine, first, *_ = setup
+    auth, _, workflow = await resource(client, first)
+    await publish(client, auth, workflow, example())
+    body = ('{"version":1,"input":{"document":{"title":"FlowForge","content":"Example"},'
+            '"external_id":9007199254740993,"nested":[{"id":9007199254740995}]}}')
+    response = await client.post(
+        workflow + "/runs", content=body,
+        headers={**auth, "Content-Type": "application/json", "Idempotency-Key": KEY},
+    )
+    assert response.status_code == 202, response.text
+    async with engine.connect() as conn:
+        stored = (await conn.execute(
+            text("""SELECT input_json->>'external_id', input_json#>>'{nested,0,id}'
+                FROM workflow_runs WHERE id=:id"""),
+            {"id": UUID(response.json()["run_id"])},
+        )).one()
+    assert stored == ("9007199254740993", "9007199254740995")
+
+
 async def test_snapshot_and_direct_graph(setup):
     client, engine, first, *_ = setup
     auth, project, workflow = await resource(client, first)

@@ -94,9 +94,9 @@ async function publish(page, version) {
   await text(page, "h2", "Published version " + version);
 }
 
-async function start(page) {
+async function start(page, serialized = JSON.stringify(input)) {
   await page.waitForSelector(".dag-node");
-  await editJson(page, "#run-input-json", JSON.stringify(input));
+  await editJson(page, "#run-input-json", serialized);
   await button(page, "Start run").click();
 }
 
@@ -236,6 +236,8 @@ async function dropRunResponses(page, count, action) {
 }
 
 async function retryRunAfterLostResponse(page) {
+  const exactInput = `{"document":${JSON.stringify(input.document)},
+  "external_id":9007199254740993,"nested":[{"id":9007199254740995}]}`;
   const requests = [];
   const watch = request => {
     if (request.method() === "POST" && request.url().endsWith("/runs")) {
@@ -244,8 +246,11 @@ async function retryRunAfterLostResponse(page) {
   };
   page.on("request", watch);
   try {
+    await start(page, "{");
+    await result(page, "Enter a valid JSON object.");
+    assert.equal(requests.length, 0);
     await dropRunResponses(page, 2, async () => {
-      await start(page);
+      await start(page, exactInput);
       await result(page, "Run creation could not be confirmed");
       await button(page, "Retry run request").click();
       await result(page, "Run creation could not be confirmed");
@@ -256,20 +261,22 @@ async function retryRunAfterLostResponse(page) {
       const original = await page.$eval("tbody a", item => item.hash);
       await page.goBack();
       await page.waitForSelector("#run-input-json[readonly]");
-      assert.deepEqual(JSON.parse(await page.$eval("#run-input-json", item => item.value)), input);
+      assert.equal(await page.$eval("#run-input-json", item => item.value), exactInput);
       await page.reload();
       await text(page, ".run-form h3", "version 1");
+      assert.equal(await page.$eval("#run-input-json", item => item.value), exactInput);
       await button(page, "Retry run request").click();
       await text(page, "h2", "Tasks");
       assert.equal(new URL(page.url()).hash, original);
     });
     assert.equal(requests.length, 3);
     assert(requests[0].key);
+    assert(requests[0].body.includes(exactInput));
     for (const request of requests.slice(1)) assert.deepEqual(request, requests[0]);
   } finally {
     page.off("request", watch);
   }
-  console.log("PASS: direct retry, history and reload preserve the original run key and payload");
+  console.log("PASS: run JSON preserves large integers through submission, lost responses and reload");
 }
 
 async function checkWorkflowPagination(page, home) {
@@ -280,14 +287,51 @@ async function checkWorkflowPagination(page, home) {
   });
   assert.equal(loginResponse.status, 200);
   const { access_token: accessToken } = await loginResponse.json();
+  const headers = { "Content-Type": "application/json", Authorization: "Bearer " + accessToken };
   const listing = origin + "/api/v1" + home.slice(1) + "/workflows";
-  for (let total = 2; total <= 40; total++) {
+  const runs = origin + "/" + home + "/runs";
+  for (let total = 2; total <= 101; total++) {
     const create = await fetch(listing, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + accessToken },
+      method: "POST", headers,
       body: JSON.stringify({ name: "Pagination workflow " + total }),
     });
     assert.equal(create.status, 201);
+    if (total === 100) {
+      const lastPage = page.waitForResponse(list =>
+        list.url() === listing + "?limit=100&offset=100" && list.ok());
+      await page.goto(runs);
+      assert.equal((await (await lastPage).json()).length, 0);
+      await page.waitForFunction(() => document.querySelectorAll("#run-workflows option").length === 100);
+    }
+    if (total === 101) {
+      const selected = await create.json();
+      const definition = origin + "/api/v1/workflows/" + selected.id;
+      const draft = await fetch(definition + "/draft", {
+        method: "PUT", headers,
+        body: JSON.stringify({ expected_revision: 1, dag: { ...example, nodes: example.nodes.slice(0, 1), edges: [] } }),
+      });
+      assert.equal(draft.status, 200);
+      const release = await fetch(definition + "/versions", {
+        method: "POST", headers, body: JSON.stringify({ draft_revision: 2 }),
+      });
+      assert.equal(release.status, 201);
+      const accepted = await fetch(definition + "/runs", {
+        method: "POST", headers, body: JSON.stringify({ version: 1, input }),
+      });
+      assert.equal(accepted.status, 202);
+      await page.reload();
+      await page.waitForFunction(() => document.querySelectorAll("#run-workflows option").length === 101);
+      assert.equal(await page.$eval(`#run-workflows option[value="${selected.id}"]`, option => option.textContent),
+        selected.name);
+      await text(page, "tbody td", selected.name);
+      const filtered = page.waitForResponse(response => response.url().includes("/api/v1/runs?")
+        && new URL(response.url()).searchParams.get("workflow_id") === selected.id && response.ok());
+      await control(page, "Workflow", "combobox").fill(selected.id);
+      await button(page, "Apply filters").click();
+      assert.equal((await (await filtered).json()).length, 1);
+      await page.waitForFunction(() => document.querySelectorAll("tbody tr").length === 1);
+      await text(page, "tbody td", selected.name);
+    }
     if (![19, 20, 21, 40].includes(total)) continue;
     await page.goto(origin + "/" + home);
     await page.reload();
@@ -306,6 +350,7 @@ async function checkWorkflowPagination(page, home) {
     await text(page, ".pager", "Page 1");
   }
   console.log("PASS: pagination at 19, 20, 21 and 40 workflows");
+  console.log("PASS: Runs suggests, names and filters workflows beyond the first 100");
 }
 
 async function full(page, ownerContext) {

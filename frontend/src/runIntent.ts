@@ -10,21 +10,23 @@ export function readRunIntent(storageKey: string): RunIntent | undefined {
   try {
     const record = sessionStorage.getItem(storageKey);
     if (!record) return;
-    const { key, body } = JSON.parse(record);
+    const { key, body, input: original } = JSON.parse(record);
     if (typeof key !== "string" || typeof body !== "string") return;
     const { version, input } = JSON.parse(body);
     if (!Number.isInteger(version) || version < 1 || !input || typeof input !== "object"
         || Array.isArray(input)) return;
-    return { key, body, version, input: JSON.stringify(input, null, 2) };
+    const rawInput = typeof original === "string" && body === `{"version":${version},"input":${original}}`
+      ? original : JSON.stringify(input, null, 2);
+    return { key, body, version, input: rawInput };
   } catch {
     // Storage may be unavailable, or the tab may contain an unreadable record.
     return undefined;
   }
 }
 
-export function saveRunIntent(storageKey: string, { key, body }: RunIntent) {
+export function saveRunIntent(storageKey: string, { key, body, input }: RunIntent) {
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ key, body }));
+    sessionStorage.setItem(storageKey, JSON.stringify({ key, body, input }));
     return true;
   } catch {
     return false;
