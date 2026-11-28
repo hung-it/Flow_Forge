@@ -33,7 +33,7 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
     volumes: [rabbitmq-data:/var/lib/rabbitmq]
     healthcheck:
-      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      test: [CMD, su-exec, rabbitmq, env, HOME=/var/lib/rabbitmq, rabbitmq-diagnostics, -q, check_running]
       interval: 5s
       timeout: 5s
       retries: 20
