@@ -34,6 +34,8 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.snapshot.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -64,7 +66,8 @@ jobs:
             exit 1
           fi
           test -s "$RUNNER_TEMP/openapi/flowforge.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - id: snapshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: guardian-export-${{ inputs.pr }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/openapi/flowforge.json
@@ -87,9 +90,17 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require the artifact from the completed export job
+        env:
+          ARTIFACT_ID: ${{ needs.export.outputs.artifact_id }}
+        run: |
+          if ! [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Export did not return an artifact ID. Re-run the export or start a new workflow run.'
+            exit 1
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: guardian-export-${{ inputs.pr }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.export.outputs.artifact_id }}
           path: ${{ runner.temp }}/guardian-export
       - name: Compare exact merge with policy from its base
         env:

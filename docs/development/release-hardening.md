@@ -27,6 +27,8 @@ uv run --frozen --project backend python scripts/export_openapi.py openapi/flowf
 
 The PR signal has no repository permissions. The trusted workflow resolves the current GitHub test merge, exports it in a job without App credentials, and compares the checked-in snapshot with the generated contract. It obtains both the baseline and policy from the test merge's first parent. A separate job holds the App credential and verifies that the test merge is still current just before it publishes the check. For a manual rerun, dispatch the trusted workflow on `main` with the PR number.
 
+When rerunning only failed jobs, `compare` downloads the exact artifact produced by the completed `export` job. If the artifact has expired, rerun the whole workflow to export it again. Dispatch a new run if the test merge changes.
+
 ## GitLab release evidence
 
 Protect GitLab `main` and run the release candidate pipeline on the exact FlowForge SHA that will be released. Set `GUARDIAN_RELEASE_CANDIDATE=1` and `GUARDIAN_RELEASE_BASE_SHA` to the reviewed baseline commit with the OpenAPI snapshot and policy. Configure the same Guardian image digest and revision variables used by GitHub. Confirm the normal checks, Compose and recovery suite, and `guardian_release_evidence` job succeed. Record the full SHA, pipeline URL, test artifacts and Guardian digest before creating a tag or publishing release materials.
