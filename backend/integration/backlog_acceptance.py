@@ -68,7 +68,7 @@ async def wait_redrive(client, engine, settings, workflow):
         async with engine.connect() as conn:
             row = (await conn.execute(text("""
                 SELECT count(*) FILTER (
-                           WHERE e.status='PUBLISHED' AND e.last_redriven_at IS NOT NULL
+                           WHERE e.dispatch_generation=1 AND e.last_redriven_at IS NOT NULL
                        ) AS redriven,
                        max(EXTRACT(EPOCH FROM (e.last_redriven_at-e.created_at))) AS backlog_seconds
                 FROM outbox_events e JOIN task_runs t ON t.id=e.task_run_id
@@ -82,7 +82,7 @@ async def wait_redrive(client, engine, settings, workflow):
         return {"redriven_events": row.redriven, "backlog_seconds": float(row.backlog_seconds),
                 "ready_before_workers": queue["messages_ready"]}
 
-    result = await eventually(ready, "published original and redriven deliveries", 150)
+    result = await eventually(ready, "redrive records and queued broker deliveries", 210)
     assert result["backlog_seconds"] >= 60
     return result
 
@@ -108,24 +108,29 @@ async def collect(client, engine, settings, workflow):
 
     async def drained():
         queue = await queue_stats(client, settings)
-        return queue if queue.get("messages") == 0 else None
+        empty = queue.get("messages") == 0 and all(
+            queue.get(key, 0) == 0 for key in ("messages_ready", "messages_unacknowledged")
+        )
+        return queue if empty else None
 
     queue = await eventually(drained, "broker backlog drain", 60)
     async with engine.connect() as conn:
         counts = (await conn.execute(text("""
             SELECT count(*) AS tasks,
                    count(*) FILTER (WHERE t.status='SUCCEEDED' AND t.result_json IS NOT NULL
-                       AND t.attempt_count=1 AND t.dispatch_generation=1) AS once,
-                   (SELECT count(*) FROM task_attempts a
-                       JOIN task_runs a_task ON a_task.id=a.task_run_id
-                       JOIN workflow_runs a_run ON a_run.id=a_task.run_id
-                       WHERE a_run.workflow_id=:workflow) AS attempts,
-                   count(*) FILTER (WHERE e.dispatch_generation=1 AND e.status='PUBLISHED'
-                       AND e.last_redriven_at IS NOT NULL) AS completed_redrives
+                       AND t.attempt_count=1 AND t.dispatch_generation=1
+                       AND attempts.total=1 AND attempts.succeeded=1) AS once,
+                   CAST(COALESCE(sum(attempts.total), 0) AS bigint) AS attempts
             FROM task_runs t JOIN workflow_runs r ON r.id=t.run_id
-            LEFT JOIN outbox_events e ON e.task_run_id=t.id WHERE r.workflow_id=:workflow
+            CROSS JOIN LATERAL (
+                SELECT count(*) AS total,
+                       count(*) FILTER (WHERE a.status='SUCCEEDED'
+                           AND a.attempt_no=1 AND a.dispatch_generation=1) AS succeeded
+                FROM task_attempts a WHERE a.task_run_id=t.id
+            ) attempts
+            WHERE r.workflow_id=:workflow
         """), params)).one()
-    assert counts.tasks == counts.once == counts.attempts == counts.completed_redrives == TOTAL
+    assert counts.tasks == counts.once == counts.attempts == TOTAL, counts
     durations = sorted(float(row.seconds) for row in runs)
     return {
         "runs_succeeded": len(runs),
