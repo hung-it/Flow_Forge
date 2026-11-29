@@ -11,6 +11,7 @@ from flowforge import observability as obs
 from flowforge.auth.routes import CurrentUser
 from flowforge.contracts import Contract
 from flowforge.errors import ApiError
+from flowforge.persistence import POSTGRES_INTEGER_MAX
 from flowforge.projects.routes import Limit, Offset
 
 from . import service
@@ -33,7 +34,7 @@ TaskStatus = Literal[
 
 
 class RunInput(Contract):
-    version: int = Field(ge=1, le=2147483647)
+    version: int = Field(ge=1, le=POSTGRES_INTEGER_MAX)
     input: dict[str, JsonValue]
 
 

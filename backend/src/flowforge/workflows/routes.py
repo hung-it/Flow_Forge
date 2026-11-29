@@ -1,12 +1,14 @@
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from flowforge.auth.routes import CurrentUser
 from flowforge.contracts import Contract
+from flowforge.persistence import POSTGRES_INTEGER_MAX, integer_at_most, postgres_text
 from flowforge.projects.routes import Limit, Offset, ProjectInput
 
 from . import service
@@ -66,7 +68,7 @@ async def create(
 @router.get("/projects/{project_id}/workflows", response_model=list[WorkflowOutput])
 async def listing(
     project_id: UUID, request: Request, actor: CurrentUser, limit: Limit = 20, offset: Offset = 0,
-    q: Annotated[str, Query(max_length=100)] = "",
+    q: Annotated[str, Query(max_length=100), AfterValidator(postgres_text)] = "",
 ) -> list[dict[str, Any]]:
     return await service.listing(request.app.state.engine, actor, project_id, limit, offset, q)
 
@@ -113,6 +115,9 @@ async def versions(
 
 @router.get("/workflows/{workflow_id}/versions/{version}", response_model=VersionOutput)
 async def version_detail(
-    workflow_id: UUID, request: Request, actor: CurrentUser, version: int = Path(ge=1)
+    workflow_id: UUID, request: Request, actor: CurrentUser,
+    version: Annotated[
+        int, Path(ge=1), AfterValidator(partial(integer_at_most, maximum=POSTGRES_INTEGER_MAX))
+    ],
 ) -> dict[str, Any]:
     return await service.version_detail(request.app.state.engine, actor, workflow_id, version)

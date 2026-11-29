@@ -23,7 +23,7 @@ from flowforge.auth.routes import router as auth_router
 from flowforge.auth.security import COOKIE_NAME, COOKIE_PATH, AuthSettings
 from flowforge.config import Settings
 from flowforge.errors import ApiError, ValidationResponse
-from flowforge.persistence import check_database
+from flowforge.persistence import check_database, postgres_text
 from flowforge.projects.routes import router as projects_router
 from flowforge.runs.input import load_exact_json
 from flowforge.runs.routes import router as runs_router
@@ -65,9 +65,7 @@ class AuthBodyLimit:
 
         def valid_text(value: object) -> None:
             if isinstance(value, str):
-                if "\x00" in value:
-                    raise ValueError("NUL is unsupported by PostgreSQL JSONB")
-                value.encode("utf-8")
+                postgres_text(value)
             elif isinstance(value, dict):
                 for key, item in value.items():
                     valid_text(key)

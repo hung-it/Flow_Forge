@@ -370,6 +370,24 @@ async def test_project_listing_membership_errors_and_roles(setup):
     assert (await client.patch(path, headers=auth, json={"name": " "})).status_code == 422
 
 
+async def test_project_text_and_offset_reject_values_postgresql_cannot_accept(setup):
+    client, _, first, *_ = setup
+    auth = await sign_in(client, first)
+    created = await client.post("/api/v1/projects", headers=auth, json={"name": "Project"})
+    assert created.status_code == 201
+    path = "/api/v1/projects/" + created.json()["id"]
+    invalid = {"name": "Project\x00name"}
+    for method, target in (("POST", "/api/v1/projects"), ("PATCH", path)):
+        response = await client.request(method, target, headers=auth, json=invalid)
+        assert (response.status_code, response.json()["code"]) == (422, "VALIDATION_ERROR")
+    for target in ("/api/v1/projects", path + "/members", "/api/v1/runs"):
+        response = await client.get(target, headers=auth, params={"offset": 2**63})
+        assert (response.status_code, response.json()["code"]) == (422, "VALIDATION_ERROR")
+        response = await client.get(target, headers=auth, params={"offset": 2**63 - 1})
+        assert response.status_code == 200 and response.json() == []
+    assert (await client.get(path, headers=auth)).json()["name"] == "Project"
+
+
 async def test_concurrent_transfer_and_membership_updates(setup):
     client, engine, first, second, _, member = setup
     auth = await sign_in(client, first)
