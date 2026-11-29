@@ -11,9 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from flowforge import observability as obs
 from flowforge.contracts import DispatchMessage, TaskSpec, WorkflowSpec
-from flowforge.runs.input import resolve_pointer
-
-from .handlers import Output
+from flowforge.runs.input import ExactJson, load_exact_json, resolve_pointer
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("PENDING", "RUNNING")
@@ -161,7 +159,7 @@ async def claim_task(
     return claim
 
 
-async def load_inputs(engine: AsyncEngine, claim: Claim) -> Output:
+async def load_inputs(engine: AsyncEngine, claim: Claim) -> dict[str, ExactJson]:
     sources = {binding.node for binding in claim.spec.inputs.values() if binding.node is not None}
     async with engine.connect() as conn:
         root = (
@@ -177,8 +175,8 @@ async def load_inputs(engine: AsyncEngine, claim: Claim) -> Output:
             AND status='SUCCEEDED' AND result_json IS NOT NULL"""),
             {"run": claim.run_id, "keys": sorted(sources)},
         )
-        outputs = {row.node_key: json.loads(row.result) for row in rows}
-    raw = json.loads(root)
+        outputs = {row.node_key: load_exact_json(row.result, from_storage=True) for row in rows}
+    raw = load_exact_json(root, from_storage=True)
     try:
         return {
             name: resolve_pointer(

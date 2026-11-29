@@ -22,7 +22,7 @@ Run creation accepts an application/json body up to 64 KiB, including the surrou
 Supply one optional `Idempotency-Key` header with 1–128 case-sensitive characters from `[A-Za-z0-9._~-]`. An empty, duplicated or malformed header returns `422 INVALID_IDEMPOTENCY_KEY`.
 
 - A key is scoped to its project and retained with the run. An authorized replay with the same workflow, version and input returns the original run ID with its current status.
-- Reuse of the key with a different valid request returns `409 IDEMPOTENCY_KEY_CONFLICT`. The SHA-256 fingerprint covers workflow ID, version and parsed input in compact UTF-8 JSON with sorted object keys and original array order. Integer and floating-point values such as `1` and `1.0` produce different fingerprints.
+- Reuse of the key with a different valid request returns `409 IDEMPOTENCY_KEY_CONFLICT`. The SHA-256 fingerprint covers workflow ID, version and parsed input in compact UTF-8 JSON with sorted object keys and original array order. Decimal digits are preserved through the fingerprint and PostgreSQL storage. Equivalent decimal representations such as `0.1` and `1e-1` replay the same run. Integer and decimal values such as `1` and `1.0` produce different fingerprints. Values outside the PostgreSQL numeric range return `422` when creating a run.
 - Validation and authorization precede replay. Invalid requests and rolled-back inserts leave the key available. A request without the header creates a fresh run. Reuse the same key after an uncertain transport outcome to recover the committed result.
 
 The dashboard keeps a pending run request's key and body in the current tab's session storage.

@@ -25,6 +25,7 @@ from flowforge.config import Settings
 from flowforge.errors import ApiError, ValidationResponse
 from flowforge.persistence import check_database
 from flowforge.projects.routes import router as projects_router
+from flowforge.runs.input import load_exact_json
 from flowforge.runs.routes import router as runs_router
 from flowforge.workflows.routes import router as workflows_router
 
@@ -102,9 +103,11 @@ class AuthBodyLimit:
             if content_type == b"application/json":
                 status, code = 422, "VALIDATION_ERROR"
                 try:
-                    valid_text(
+                    payload = (
+                        load_exact_json(body) if creating_run else
                         json.loads(body, parse_constant=invalid_constant, parse_float=finite_float)
                     )
+                    valid_text(payload)
                 except (ValueError, RecursionError):
                     pass
                 else:

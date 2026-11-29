@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import json
+from decimal import Decimal
 from uuid import UUID
 
 import httpx
@@ -12,6 +13,7 @@ from test_workflows import example, resource, sign_in
 from test_workflows import setup as setup
 
 from flowforge.api import create_app
+from flowforge.runs.input import load_exact_json
 
 BODY = {"version": 1, "input": {"document": {"title": "FlowForge", "content": "Example"}}}
 KEY = "run-test-key"
@@ -72,6 +74,39 @@ async def test_run_input_persists_exact_large_integers(setup):
             {"id": UUID(response.json()["run_id"])},
         )).one()
     assert stored == ("9007199254740993", "9007199254740995")
+
+
+async def test_run_input_decimal_conflicts_compare_exact_values(setup):
+    client, engine, first, *_ = setup
+    auth, _, workflow = await resource(client, first)
+    await publish(client, auth, workflow, example())
+    headers = {**auth, "Content-Type": "application/json", "Idempotency-Key": KEY}
+
+    async def send(number):
+        body = ('{"version":1,"input":{"document":{"title":"FlowForge","content":"Example"},'
+                '"nested":[{"value":' + number + ',"large":1e4400}]}}')
+        return await client.post(workflow + "/runs", content=body, headers=headers)
+
+    oversized = await send("1e-20000")
+    assert oversized.status_code == 422, oversized.text
+    oversized = await send("1e200000")
+    assert oversized.status_code == 422, oversized.text
+    received = await send("0.123456789012345678901")
+    assert received.status_code == 202, received.text
+    retry = await send("1234567890123456789010e-22")
+    assert retry.status_code == 202 and retry.json()["run_id"] == received.json()["run_id"]
+    conflict = await send("0.123456789012345678902")
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["code"] == "IDEMPOTENCY_KEY_CONFLICT"
+    async with engine.connect() as conn:
+        stored = (await conn.execute(
+            text("""SELECT input_json#>>'{nested,0,value}',
+                    jsonb_typeof(input_json#>'{nested,0,value}'), input_json#>>'{nested,0,large}'
+                FROM workflow_runs WHERE workflow_id=:id"""),
+            {"id": UUID(workflow.rsplit("/", 1)[1])},
+        )).one()
+    assert stored == ("0.123456789012345678901", "number", "1" + "0" * 4400)
+    assert load_exact_json(stored[2], from_storage=True) == Decimal("1e4400")
 
 
 async def test_snapshot_and_direct_graph(setup):
