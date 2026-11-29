@@ -38,21 +38,23 @@ class AuthBodyLimit:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        path = scope["path"]
+        path = scope["path"].rstrip("/")
         auth = path.startswith("/api/v1/auth/")
+        project = path == "/api/v1/projects" or path.startswith("/api/v1/projects/")
         workflow = path.startswith("/api/v1/workflows/") or (
-            path.startswith("/api/v1/projects/") and path.endswith("/workflows")
+            project and path.endswith("/workflows")
         )
-        if not auth and not workflow:
+        project_write = project and not workflow and scope["method"] in {"POST", "PATCH"}
+        if not auth and not workflow and not project_write:
             await self.app(scope, receive, send)
             return
-        parts = path.rstrip("/").split("/")
+        parts = path.split("/")
         creating_run = (
             workflow
             and scope["method"] == "POST"
             and (len(parts) == 6 and parts[3] == "workflows" and parts[5] == "runs")
         )
-        cap = 8 * 1024 if auth else (64 if creating_run else 256) * 1024
+        cap = (8 if auth or project_write else 64 if creating_run else 256) * 1024
 
         def invalid_constant(value: str) -> None:
             raise ValueError("Non-finite JSON")

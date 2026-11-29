@@ -388,6 +388,29 @@ async def test_project_text_and_offset_reject_values_postgresql_cannot_accept(se
     assert (await client.get(path, headers=auth)).json()["name"] == "Project"
 
 
+async def test_project_body_limit_includes_streamed_requests(setup):
+    client, _, first, *_ = setup
+    auth = await sign_in(client, first)
+    path = "/api/v1/projects"
+    headers = {**auth, "Content-Type": "application/json"}
+    body = b'{"name":"Project"}'.ljust(8 * 1024)
+    created = await client.post(path, headers=headers, content=body)
+    assert created.status_code == 201
+    rejected = await client.post(path, headers=headers, content=body + b" ")
+    assert rejected.status_code == 413
+    assert rejected.json()["code"] == "PAYLOAD_TOO_LARGE"
+
+    async def chunks():
+        yield b'{"name":"Should not change"}'.ljust(8 * 1024)
+        yield b" "
+
+    project = path + "/" + created.json()["id"]
+    rejected = await client.patch(project, headers=headers, content=chunks())
+    assert rejected.status_code == 413
+    assert rejected.json()["code"] == "PAYLOAD_TOO_LARGE"
+    assert (await client.get(project, headers=auth)).json()["name"] == "Project"
+
+
 async def test_concurrent_transfer_and_membership_updates(setup):
     client, engine, first, second, _, member = setup
     auth = await sign_in(client, first)

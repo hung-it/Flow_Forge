@@ -66,7 +66,7 @@ stale requests cannot use a role read before waiting for another mutation.
 
 HTTP semantics: 401 invalid/missing authentication; 403 insufficient role in visible project or CSRF;
 404 absent/invisible project or missing target; 409 duplicate membership/ownership conflict;
-422 validation; 413 auth body over 8 KiB; 415 wrong auth content type; 429 login rate; 503 DB unavailable.
+422 validation; 413 auth or project-management write body over 8 KiB; 415 wrong auth content type; 429 login rate; 503 DB unavailable.
 Errors contain code/message/details/request_id, with X-Request-ID in the response; credential inputs are omitted.
 Removal/role changes affect future requests even with an older valid JWT because roles are loaded from DB.
 
