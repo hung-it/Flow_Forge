@@ -353,6 +353,45 @@ async function checkWorkflowPagination(page, home) {
   console.log("PASS: Runs suggests, names and filters workflows beyond the first 100");
 }
 
+async function checkRunDateFilters(page) {
+  await page.emulateTimezone("Asia/Ho_Chi_Minh");
+  const fields = 'input[type="datetime-local"]';
+  const setDate = (index, date) => page.$$eval(fields, (inputs, position, value) => {
+    const input = inputs[position];
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    if (input.value !== value) throw new Error("Unexpected date input value");
+  }, index, date);
+  const requests = [];
+  const track = request => {
+    if (new URL(request.url()).pathname === "/api/v1/runs") requests.push(request.url());
+  };
+  page.on("request", track);
+  try {
+    await setDate(0, "10000-01-01T00:00");
+    await button(page, "Apply filters").click();
+    await result(page, "Created from must be a valid date");
+    await setDate(0, "");
+    await setDate(1, "0001-01-01T00:00");
+    await button(page, "Apply filters").click();
+    await result(page, "Created before must be a valid date");
+    assert.equal(requests.length, 0);
+    assert.equal(await page.$$eval("tbody tr", rows => rows.length), 2);
+
+    await setDate(1, "");
+    await setDate(0, "2020-01-01T07:00");
+    const applied = page.waitForResponse(response => response.ok()
+      && new URL(response.url()).searchParams.get("created_from") === "2020-01-01T00:00:00.000Z");
+    await button(page, "Apply filters").click();
+    assert.equal((await (await applied).json()).length, 2);
+    await page.waitForSelector("tbody td");
+  } finally {
+    page.off("request", track);
+    await page.emulateTimezone(null);
+  }
+  console.log("PASS: run date filters reject unsupported dates and send valid UTC bounds");
+}
+
 async function full(page, ownerContext) {
   const home = await createProject(page);
   await link(page, "Members").click();
@@ -437,6 +476,7 @@ async function full(page, ownerContext) {
   await page.goto(origin + "/" + home + "/runs?workflow=" + workflow.split("/").at(-1));
   await page.waitForSelector("tbody td");
   assert.equal(await page.$$eval("tbody tr", rows => rows.length), 2);
+  await checkRunDateFilters(page);
   await page.setViewport({ width: 390, height: 844 });
   await page.goto(origin + "/" + run);
   await page.reload();

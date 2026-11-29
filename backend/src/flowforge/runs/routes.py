@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
@@ -77,10 +77,13 @@ def timestamp_filter(value: str | None) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
         if parsed.utcoffset() is not None:
-            return parsed
-    except ValueError:
+            return parsed.astimezone(UTC)
+    except (OverflowError, ValueError):
         pass
-    raise ApiError(422, "INVALID_TIME_RANGE", "Use ISO 8601 timestamps with a time zone")
+    raise ApiError(
+        422, "INVALID_TIME_RANGE",
+        "Use ISO 8601 timestamps with a time zone and a UTC year from 1 to 9999",
+    )
 
 
 @router.post("/workflows/{workflow_id}/runs", status_code=202, response_model=RunAccepted)

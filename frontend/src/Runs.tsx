@@ -55,6 +55,12 @@ export function Runs({ project, initialWorkflow }: { project: Project; initialWo
         event.preventDefault();
         setError("");
         const start = from ? new Date(from) : null, end = to ? new Date(to) : null;
+        for (const [label, bound] of [["Created from", start], ["Created before", end]] as const) {
+          if (bound && (!Number.isFinite(bound.getTime()) || bound.getUTCFullYear() < 1 || bound.getUTCFullYear() > 9999)) {
+            setError(label + " must be a valid date with a UTC year from 1 to 9999.");
+            return;
+          }
+        }
         if (start && end && start >= end) {
           setError("Created before must be later than created from.");
           return;

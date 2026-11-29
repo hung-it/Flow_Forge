@@ -13,7 +13,7 @@ OWNER and DEVELOPER can create runs from an explicit published workflow version.
 
 Lists accept `limit` (default 20, max 100) and `offset` (default 0). Input, its fingerprint and idempotency keys stay in storage.
 
-Creation-time filters require ISO 8601 timestamps with an offset or UTC marker. The lower bound is inclusive and the upper bound exclusive. An invalid or reversed range returns `422 INVALID_TIME_RANGE`. A workflow outside the selected or visible project returns `404`. Attempt responses omit runtime leases, tokens and task payloads.
+Creation-time filters require ISO 8601 timestamps with an offset or UTC marker. The API converts them to UTC and accepts UTC years 1 through 9999. The lower bound is inclusive and the upper bound exclusive. An invalid or reversed range returns `422 INVALID_TIME_RANGE`. A workflow outside the selected or visible project returns `404`. Attempt responses omit runtime leases, tokens and task payloads.
 
 Run creation accepts an application/json body up to 64 KiB, including the surrounding version and input fields. Version is a positive PostgreSQL integer. Input must be a JSON object. Oversize requests return `413`, incorrect media types return `415` and invalid JSON or input returns `422`. All `run_input` pointers in the selected snapshot must resolve before persistence. A missing value yields `422 INPUT_BINDING_INVALID`. JSON null is a value. The worker checks handler payload types and resolves `task_output` pointers when the handler runs.
 
