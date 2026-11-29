@@ -1,10 +1,25 @@
 from typing import TypedDict
 
+from pydantic import BaseModel
+
 
 class ErrorDetail(TypedDict):
     loc: list[str | int]
     type: str
     message: str
+
+
+class ValidationIssue(BaseModel):
+    loc: list[str | int]
+    type: str
+    message: str | None = None
+
+
+class ValidationResponse(BaseModel):
+    code: str
+    message: str
+    details: list[ValidationIssue]
+    request_id: str | None
 
 
 class ApiError(Exception):

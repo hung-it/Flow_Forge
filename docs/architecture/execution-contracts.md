@@ -10,7 +10,11 @@ Canonical DAG: `schema_version: 1`, `nodes[{key,handler,inputs,timeout_seconds,r
 Reject unknown fields/handlers, cycles, duplicate nodes/edges, self/missing dependencies and
 bindings to non-ancestors. Disconnected branches allowed; empty DAG forbidden.
 Schema version is distinct from the server-assigned immutable workflow version.
-Publish expands defaults, stores checksum and handler contract version. All processes use the same release/catalog.
+Publish expands defaults, stores the checksum and selects the current version of each handler.
+Workers resolve the recorded name and version to a registered implementation and its schemas.
+Keep v1 registrations while published snapshots can reference them. Deploy Workers that know
+both versions before the API starts publishing a new version. An unavailable version fails
+the attempt with `HANDLER_VERSION_UNAVAILABLE` and consumes no retry.
 
 Bindings: `{source: run_input, pointer: /document}` or
 `{source: task_output, node: extract, pointer: /metadata}`. `pointer` is JSON Pointer:
@@ -22,7 +26,7 @@ Planned handler signature: `async execute(inputs: dict, context: TaskContext) ->
 Context: run/task IDs, attempt number, cancellation signal and stable side-effect key
 `task:{task_run_id}`; no open DB session. Registry supplies concrete input/output Pydantic schemas.
 Validate before execution and before commit. The five allowed handler names reserve the demo
-catalog. Worker validates the published input and output schemas during execution. No arbitrary config,
+catalog. Workers validate with the models in the selected version's registration. No arbitrary config,
 output schema, Python/shell code, generic HTTP task or file upload in v1.
 Input/output JSON are objects without secrets. Invalid input/output is permanent; network errors,
 timeouts and unexpected handler exceptions retry within max_attempts with sanitized error codes.

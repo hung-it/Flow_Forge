@@ -22,9 +22,10 @@ from flowforge import observability as obs
 from flowforge.auth.routes import router as auth_router
 from flowforge.auth.security import COOKIE_NAME, COOKIE_PATH, AuthSettings
 from flowforge.config import Settings
-from flowforge.errors import ApiError
-from flowforge.persistence import check_database
+from flowforge.errors import ApiError, ValidationResponse
+from flowforge.persistence import check_database, postgres_text
 from flowforge.projects.routes import router as projects_router
+from flowforge.runs.input import load_exact_json
 from flowforge.runs.routes import router as runs_router
 from flowforge.workflows.routes import router as workflows_router
 
@@ -37,21 +38,23 @@ class AuthBodyLimit:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        path = scope["path"]
+        path = scope["path"].rstrip("/")
         auth = path.startswith("/api/v1/auth/")
+        project = path == "/api/v1/projects" or path.startswith("/api/v1/projects/")
         workflow = path.startswith("/api/v1/workflows/") or (
-            path.startswith("/api/v1/projects/") and path.endswith("/workflows")
+            project and path.endswith("/workflows")
         )
-        if not auth and not workflow:
+        project_write = project and not workflow and scope["method"] in {"POST", "PATCH"}
+        if not auth and not workflow and not project_write:
             await self.app(scope, receive, send)
             return
-        parts = path.rstrip("/").split("/")
+        parts = path.split("/")
         creating_run = (
             workflow
             and scope["method"] == "POST"
             and (len(parts) == 6 and parts[3] == "workflows" and parts[5] == "runs")
         )
-        cap = 8 * 1024 if auth else (64 if creating_run else 256) * 1024
+        cap = (8 if auth or project_write else 64 if creating_run else 256) * 1024
 
         def invalid_constant(value: str) -> None:
             raise ValueError("Non-finite JSON")
@@ -64,9 +67,7 @@ class AuthBodyLimit:
 
         def valid_text(value: object) -> None:
             if isinstance(value, str):
-                if "\x00" in value:
-                    raise ValueError("NUL is unsupported by PostgreSQL JSONB")
-                value.encode("utf-8")
+                postgres_text(value)
             elif isinstance(value, dict):
                 for key, item in value.items():
                     valid_text(key)
@@ -102,9 +103,11 @@ class AuthBodyLimit:
             if content_type == b"application/json":
                 status, code = 422, "VALIDATION_ERROR"
                 try:
-                    valid_text(
+                    payload = (
+                        load_exact_json(body) if creating_run else
                         json.loads(body, parse_constant=invalid_constant, parse_float=finite_float)
                     )
+                    valid_text(payload)
                 except (ValueError, RecursionError):
                     pass
                 else:
@@ -153,10 +156,13 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="FlowForge", version="0.1.0", lifespan=lifespan)
     app.add_middleware(AuthBodyLimit)
-    app.include_router(auth_router)
-    app.include_router(projects_router)
-    app.include_router(workflows_router)
-    app.include_router(runs_router)
+    validation: dict[int | str, dict[str, object]] = {
+        422: {"model": ValidationResponse, "description": "Invalid request"},
+    }
+    app.include_router(auth_router, responses=validation)
+    app.include_router(projects_router, responses=validation)
+    app.include_router(workflows_router, responses=validation)
+    app.include_router(runs_router, responses=validation)
 
     @app.exception_handler(ApiError)
     async def business_error(request: Request, error: ApiError) -> JSONResponse:

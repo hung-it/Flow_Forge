@@ -72,6 +72,20 @@ async def test_dashboard_filters(dispatch, setup):
     assert (await client.get("/api/v1/runs", headers=owner, params=filters)).json() == []
     assert (await client.get("/api/v1/runs", headers=owner,
                              params={"created_from": "2026-01-01T00:00:00"})).status_code == 422
+    for field, value in (
+        ("created_from", "0001-01-01T00:00:00+14:00"),
+        ("created_to", "9999-12-31T23:59:59-14:00"),
+    ):
+        rejected = await client.get("/api/v1/runs", headers=owner, params={field: value})
+        assert (rejected.status_code, rejected.json()["code"]) == (422, "INVALID_TIME_RANGE")
+    bounds = {
+        "created_from": "0001-01-02T00:00:00+14:00",
+        "created_to": "9999-12-30T23:59:59-14:00",
+        "workflow_id": workflow_id,
+    }
+    bounded = await client.get("/api/v1/runs", headers=owner, params=bounds)
+    assert bounded.status_code == 200
+    assert {item["run_id"] for item in bounded.json()} == {str(run), other}
     found = await client.get("/api/v1/runs", headers=owner,
                              params={"workflow_id": workflow_id, "status": "PENDING"})
     assert [item["run_id"] for item in found.json()] == [other]

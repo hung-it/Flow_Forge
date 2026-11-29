@@ -1,0 +1,38 @@
+services:
+  api:
+    ports: !reset []
+    command:
+      - uvicorn
+      - flowforge.api:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - ${FLOWFORGE_HTTPS_PROXY_IP:-172.31.236.14}
+      - --no-access-log
+    environment:
+      FLOWFORGE_COOKIE_SECURE: "true"
+      FLOWFORGE_ALLOWED_ORIGINS: '["${FLOWFORGE_HTTPS_ORIGIN:?Set the public HTTPS origin}"]'
+    networks: [default, https_edge]
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.https
+    ports: !override
+      - "${FLOWFORGE_HTTPS_BIND:-127.0.0.1}:${FLOWFORGE_HTTPS_PORT:-18443}:443"
+    environment:
+      FLOWFORGE_HTTPS_HOST: ${FLOWFORGE_HTTPS_HOST:?Set the TLS hostname}
+    volumes:
+      - ${FLOWFORGE_TLS_DIR:?Set the certificate directory}:/tls:ro
+    healthcheck:
+      test: [CMD-SHELL, 'wget -q --no-check-certificate --header="Host: $${FLOWFORGE_HTTPS_HOST}" -O /dev/null https://127.0.0.1/health/ready']
+    networks:
+      https_edge:
+        ipv4_address: ${FLOWFORGE_HTTPS_PROXY_IP:-172.31.236.14}
+networks:
+  https_edge:
+    ipam:
+      config:
+        - subnet: ${FLOWFORGE_HTTPS_SUBNET:-172.31.236.0/28}

@@ -1,0 +1,14 @@
+name: Guardian PR signal
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: ':'

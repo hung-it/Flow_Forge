@@ -1,18 +1,21 @@
 import re
-from datetime import datetime
-from typing import Annotated, Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel, Field, JsonValue
+from sqlalchemy.exc import DBAPIError
 
 from flowforge import observability as obs
 from flowforge.auth.routes import CurrentUser
 from flowforge.contracts import Contract
 from flowforge.errors import ApiError
+from flowforge.persistence import POSTGRES_INTEGER_MAX
 from flowforge.projects.routes import Limit, Offset
 
 from . import service
+from .input import ExactJson, load_exact_json
 
 router = APIRouter(prefix="/api/v1", tags=["runs"])
 
@@ -31,7 +34,7 @@ TaskStatus = Literal[
 
 
 class RunInput(Contract):
-    version: int = Field(ge=1, le=2147483647)
+    version: int = Field(ge=1, le=POSTGRES_INTEGER_MAX)
     input: dict[str, JsonValue]
 
 
@@ -75,10 +78,13 @@ def timestamp_filter(value: str | None) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
         if parsed.utcoffset() is not None:
-            return parsed
-    except ValueError:
+            return parsed.astimezone(UTC)
+    except (OverflowError, ValueError):
         pass
-    raise ApiError(422, "INVALID_TIME_RANGE", "Use ISO 8601 timestamps with a time zone")
+    raise ApiError(
+        422, "INVALID_TIME_RANGE",
+        "Use ISO 8601 timestamps with a time zone and a UTC year from 1 to 9999",
+    )
 
 
 @router.post("/workflows/{workflow_id}/runs", status_code=202, response_model=RunAccepted)
@@ -97,10 +103,23 @@ async def create(
         ):
             raise ApiError(422, "INVALID_IDEMPOTENCY_KEY", "Invalid Idempotency-Key")
         key = idempotency_key[0]
+    # FastAPI validated the public body model. Read the cached bytes for the exact number values.
+    try:
+        exact = cast(dict[str, ExactJson], load_exact_json(await request.body()))
+    except (ValueError, RecursionError) as error:
+        raise ApiError(422, "VALIDATION_ERROR", "Invalid run input JSON") from error
     with obs.span("run.create") as operation:
-        result = await service.create(
-            request.app.state.engine, actor, workflow_id, body.version, body.input, key
-        )
+        try:
+            result = await service.create(
+                request.app.state.engine, actor, workflow_id, body.version,
+                cast(dict[str, ExactJson], exact["input"]), key,
+            )
+        except DBAPIError as error:
+            if getattr(error.orig, "sqlstate", None) != "22003":
+                raise
+            raise ApiError(
+                422, "VALIDATION_ERROR", "Run input number exceeds the supported range"
+            ) from error
         operation.set_attribute("flowforge.run.id", str(result["run_id"]))
     response.headers["Location"] = f"/api/v1/runs/{result['run_id']}"
     return result

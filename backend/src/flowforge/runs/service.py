@@ -1,11 +1,9 @@
-import json
 import logging
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from opentelemetry.trace import get_current_span
-from pydantic import JsonValue
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -16,7 +14,7 @@ from flowforge.errors import ApiError
 from flowforge.projects.service import visible
 from flowforge.workflows.service import EDITORS, workflow
 
-from .input import fingerprint, resolve_pointer
+from .input import ExactJson, dump_exact_json, fingerprint, resolve_pointer
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +24,14 @@ async def create(
     actor: Principal,
     workflow_id: UUID,
     version: int,
-    value: dict[str, JsonValue],
+    value: dict[str, ExactJson],
     key: str | None,
 ) -> dict[str, Any]:
-    digest = fingerprint(workflow_id, version, value)
+    try:
+        digest = fingerprint(workflow_id, version, value)
+        serialized = dump_exact_json(value)
+    except RecursionError as error:
+        raise ApiError(422, "VALIDATION_ERROR", "Run input JSON is nested too deeply") from error
     async with engine.begin() as conn:
         project_id = await conn.scalar(
             text("SELECT project_id FROM workflow_definitions WHERE id=:id"), {"id": workflow_id}
@@ -81,7 +83,7 @@ async def create(
                         "workflow": workflow_id,
                         "version": published["id"],
                         "actor": actor.user_id,
-                        "input": json.dumps(value, ensure_ascii=False, allow_nan=False),
+                        "input": serialized,
                         "hash": digest,
                         "key": key,
                         "traceparent": obs.trace_header(),

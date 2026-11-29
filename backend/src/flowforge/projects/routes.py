@@ -1,18 +1,22 @@
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from flowforge.auth.routes import CurrentUser
 from flowforge.auth.security import normalize_email
+from flowforge.persistence import POSTGRES_BIGINT_MAX, integer_at_most, postgres_text
 
 from . import service
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 Limit = Annotated[int, Query(ge=1, le=100)]
-Offset = Annotated[int, Query(ge=0)]
+Offset = Annotated[
+    int, Query(ge=0), AfterValidator(partial(integer_at_most, maximum=POSTGRES_BIGINT_MAX))
+]
 MemberRole = Literal["DEVELOPER", "VIEWER"]
 
 
@@ -23,9 +27,10 @@ class ProjectInput(BaseModel):
     @field_validator("name")
     @classmethod
     def nonblank(cls, value: str) -> str:
-        if not value.strip():
+        value = value.strip()
+        if not value:
             raise ValueError("Name must not be blank")
-        return value.strip()
+        return postgres_text(value)
 
 
 class RoleInput(BaseModel):

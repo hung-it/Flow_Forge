@@ -176,7 +176,7 @@ async def test_draft_concurrency_and_publish(setup):
 
 async def test_workflow_boundaries(setup):
     client, _, first, *_ = setup
-    auth, _, path = await resource(client, first)
+    auth, project, path = await resource(client, first)
     for data, content_type, status in [
         ("{", "application/json", 422),
         ("NaN", "application/json", 422),
@@ -195,6 +195,15 @@ async def test_workflow_boundaries(setup):
     assert (
         await client.post(path + "/versions", headers=auth, json={"draft_revision": 2})
     ).status_code == 422
+    for target, params in (
+        (project + "/workflows", {"q": "W\x00"}),
+        (project + "/workflows", {"offset": 2**63}),
+        (path + "/versions", {"offset": 2**63}),
+        (path + f"/versions/{2**31}", {}),
+    ):
+        rejected = await client.get(target, headers=auth, params=params)
+        assert (rejected.status_code, rejected.json()["code"]) == (422, "VALIDATION_ERROR"), target
+    assert (await client.get(path + f"/versions/{2**31 - 1}", headers=auth)).status_code == 404
 
 
 async def test_save_racing_publish_is_revision_consistent(setup):

@@ -13,7 +13,7 @@ OWNER and DEVELOPER can create runs from an explicit published workflow version.
 
 Lists accept `limit` (default 20, max 100) and `offset` (default 0). Input, its fingerprint and idempotency keys stay in storage.
 
-Creation-time filters require ISO 8601 timestamps with an offset or UTC marker. The lower bound is inclusive and the upper bound exclusive. An invalid or reversed range returns `422 INVALID_TIME_RANGE`. A workflow outside the selected or visible project returns `404`. Attempt responses omit runtime leases, tokens and task payloads.
+Creation-time filters require ISO 8601 timestamps with an offset or UTC marker. The API converts them to UTC and accepts UTC years 1 through 9999. The lower bound is inclusive and the upper bound exclusive. An invalid or reversed range returns `422 INVALID_TIME_RANGE`. A workflow outside the selected or visible project returns `404`. Attempt responses omit runtime leases, tokens and task payloads.
 
 Run creation accepts an application/json body up to 64 KiB, including the surrounding version and input fields. Version is a positive PostgreSQL integer. Input must be a JSON object. Oversize requests return `413`, incorrect media types return `415` and invalid JSON or input returns `422`. All `run_input` pointers in the selected snapshot must resolve before persistence. A missing value yields `422 INPUT_BINDING_INVALID`. JSON null is a value. The worker checks handler payload types and resolves `task_output` pointers when the handler runs.
 
@@ -22,7 +22,7 @@ Run creation accepts an application/json body up to 64 KiB, including the surrou
 Supply one optional `Idempotency-Key` header with 1–128 case-sensitive characters from `[A-Za-z0-9._~-]`. An empty, duplicated or malformed header returns `422 INVALID_IDEMPOTENCY_KEY`.
 
 - A key is scoped to its project and retained with the run. An authorized replay with the same workflow, version and input returns the original run ID with its current status.
-- Reuse of the key with a different valid request returns `409 IDEMPOTENCY_KEY_CONFLICT`. The SHA-256 fingerprint covers workflow ID, version and parsed input in compact UTF-8 JSON with sorted object keys and original array order. Integer and floating-point values such as `1` and `1.0` produce different fingerprints.
+- Reuse of the key with a different valid request returns `409 IDEMPOTENCY_KEY_CONFLICT`. The SHA-256 fingerprint covers workflow ID, version and parsed input in compact UTF-8 JSON with sorted object keys and original array order. Decimal digits are preserved through the fingerprint and PostgreSQL storage. Equivalent decimal representations such as `0.1` and `1e-1` replay the same run. Integer and decimal values such as `1` and `1.0` produce different fingerprints. Values outside the PostgreSQL numeric range return `422` when creating a run.
 - Validation and authorization precede replay. Invalid requests and rolled-back inserts leave the key available. A request without the header creates a fresh run. Reuse the same key after an uncertain transport outcome to recover the committed result.
 
 The dashboard keeps a pending run request's key and body in the current tab's session storage.

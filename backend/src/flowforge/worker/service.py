@@ -11,9 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from flowforge import observability as obs
 from flowforge.contracts import DispatchMessage, TaskSpec, WorkflowSpec
-from flowforge.runs.input import resolve_pointer
-
-from .handlers import Output
+from flowforge.runs.input import ExactJson, load_exact_json, resolve_pointer
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("PENDING", "RUNNING")
@@ -44,6 +42,7 @@ class Claim:
     token: UUID
     attempt: int
     spec: TaskSpec
+    handler_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +71,8 @@ async def claim_task(
     async with engine.begin() as conn:
         run = (
             await conn.execute(
-                text("""SELECT r.status,CAST(v.dag AS text) AS dag
+                text("""SELECT r.status,CAST(v.dag AS text) AS dag,
+                CAST(v.handler_contracts AS text) AS handler_contracts
             FROM workflow_runs r JOIN workflow_versions v ON v.id=r.workflow_version_id
             WHERE r.id=:run FOR UPDATE OF r"""),
                 params,
@@ -109,6 +109,8 @@ async def claim_task(
         if task.status != "QUEUED":
             return Disposition.ACK
         spec = node_spec(run.dag, task.node_key)
+        contract = json.loads(run.handler_contracts).get(spec.handler)
+        version = contract.get("version") if isinstance(contract, dict) else None
         if task.attempt_count >= spec.retry.max_attempts:
             # A queued task without a remaining attempt violates the scheduler invariant.
             raise RuntimeError("Queued task has exhausted its attempt budget")
@@ -120,6 +122,7 @@ async def claim_task(
             token,
             task.attempt_count + 1,
             spec,
+            version if type(version) is int else None,
         )
         started = (
             await conn.execute(
@@ -156,7 +159,7 @@ async def claim_task(
     return claim
 
 
-async def load_inputs(engine: AsyncEngine, claim: Claim) -> Output:
+async def load_inputs(engine: AsyncEngine, claim: Claim) -> dict[str, ExactJson]:
     sources = {binding.node for binding in claim.spec.inputs.values() if binding.node is not None}
     async with engine.connect() as conn:
         root = (
@@ -172,8 +175,8 @@ async def load_inputs(engine: AsyncEngine, claim: Claim) -> Output:
             AND status='SUCCEEDED' AND result_json IS NOT NULL"""),
             {"run": claim.run_id, "keys": sorted(sources)},
         )
-        outputs = {row.node_key: json.loads(row.result) for row in rows}
-    raw = json.loads(root)
+        outputs = {row.node_key: load_exact_json(row.result, from_storage=True) for row in rows}
+    raw = load_exact_json(root, from_storage=True)
     try:
         return {
             name: resolve_pointer(
